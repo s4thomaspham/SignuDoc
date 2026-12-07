@@ -7,9 +7,11 @@ import {
   isResendTestSender,
 } from "./services/email-addresses.ts";
 import {
+  canSendEmail,
   isCaptureEmailDriverAllowed,
   resolveEmailDriver,
 } from "./services/email.ts";
+import { resolveSmtpSenderAddress } from "./services/smtp-email.ts";
 import {
   getSettings,
   markEmailReady,
@@ -379,6 +381,53 @@ async function findDomain(
   };
 }
 
+// With EMAIL_DRIVER=smtp there is no domain to verify through an API: the
+// relay accepts or refuses each message. Configured SMTP counts as ready.
+async function inspectSmtpEmail(
+  env: EnvSource,
+  settings: ResolvedSettings | undefined,
+  recordReady: EmailStatusOptions["recordReady"],
+): Promise<Inspection> {
+  const noop = async () => undefined;
+
+  if (!canSendEmail(env)) {
+    return {
+      client: null,
+      domainId: null,
+      markReady: noop,
+      status: {
+        onVercel: readEnv(env, "VERCEL") === "1",
+        state: "missing_key",
+      },
+    };
+  }
+
+  const resolvedSettings = settings ?? (await getSettings(env));
+  const markReady =
+    recordReady ??
+    ((ready: boolean) => defaultRecordReady(ready, resolvedSettings));
+  const smtpSender = resolveSmtpSenderAddress(env);
+  const senderAddress = extractEmailAddress(
+    (smtpSender
+      ? buildEmailAddresses(resolvedSettings, smtpSender)
+      : buildEmailAddresses(resolvedSettings)
+    ).senderAddress,
+  );
+
+  await markReady(true);
+
+  return {
+    client: null,
+    domainId: null,
+    markReady,
+    status: {
+      domain: getAddressDomain(senderAddress) ?? "",
+      senderAddress,
+      state: "ready",
+    },
+  };
+}
+
 // Finds out everything short of the domain's DNS records, which cost one
 // more request and are fetched by whoever needs them.
 async function inspectEmail({
@@ -401,6 +450,10 @@ async function inspectEmail({
             state: "capture_refused",
           },
     };
+  }
+
+  if (!domainsClient && resolveEmailDriver(env) === "smtp") {
+    return inspectSmtpEmail(env, settings, recordReady);
   }
 
   const client = domainsClient ?? createDomainsClient(env);

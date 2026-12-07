@@ -18,6 +18,10 @@ import {
   assertServiceConfig,
   ServiceConfigurationError,
 } from "./service-config.ts";
+import {
+  createSmtpEmailService,
+  resolveSmtpSenderAddress,
+} from "./smtp-email.ts";
 
 // The addresses mail is sent from and replied to are not needed here: they
 // come from RESEND_FROM_EMAIL and SUPPORT_EMAIL when those are set, and from
@@ -27,7 +31,7 @@ const EMAIL_ENV_KEYS = ["RESEND_API_KEY"] as const;
 const DEFAULT_CAPTURE_DIR = ".data/outbox";
 const DEFAULT_CAPTURE_SENDER_ADDRESS = "dev@signudoc.localhost";
 
-export type EmailDriver = "capture" | "resend";
+export type EmailDriver = "capture" | "resend" | "smtp";
 
 export type EmailAttachment = {
   content: Uint8Array;
@@ -200,12 +204,16 @@ export function resolveEmailDriver(env: EnvSource = process.env): EmailDriver {
     return "resend";
   }
 
-  if (configuredDriver === "capture" || configuredDriver === "resend") {
+  if (
+    configuredDriver === "capture" ||
+    configuredDriver === "resend" ||
+    configuredDriver === "smtp"
+  ) {
     return configuredDriver;
   }
 
   throw new Error(
-    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "resend" or "capture".`,
+    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "resend", "smtp" or "capture".`,
   );
 }
 
@@ -325,6 +333,14 @@ export async function resolveEmailAddresses(
 ): Promise<EmailAddresses> {
   const settings = await getSettings(env);
 
+  if (resolveEmailDriver(env) === "smtp") {
+    const smtpSender = resolveSmtpSenderAddress(env);
+
+    return smtpSender
+      ? buildEmailAddresses(settings, smtpSender)
+      : buildEmailAddresses(settings);
+  }
+
   return resolveEmailDriver(env) === "capture" &&
     isCaptureEmailDriverAllowed(env)
     ? buildEmailAddresses(settings, DEFAULT_CAPTURE_SENDER_ADDRESS)
@@ -390,6 +406,10 @@ export function createEmailService({
 }: CreateEmailServiceOptions = {}): EmailService {
   if (!resendClient && resolveEmailDriver(env) === "capture") {
     return createCaptureEmailService(env, resolveAddresses);
+  }
+
+  if (!resendClient && resolveEmailDriver(env) === "smtp") {
+    return createSmtpEmailService(env, resolveAddresses);
   }
 
   if (!resendClient) {
